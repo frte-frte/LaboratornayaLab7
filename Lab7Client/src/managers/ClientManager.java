@@ -4,15 +4,11 @@ import application.Client;
 import data.Data;
 import data.User;
 
-import java.io.*;
-import java.net.InetSocketAddress;
-import java.net.SocketAddress;
+import java.io.IOException;
+import java.io.ObjectInputStream;
+import java.io.ObjectOutputStream;
+import java.net.Socket;
 import java.net.SocketTimeoutException;
-import java.nio.ByteBuffer;
-import java.nio.channels.DatagramChannel;
-import java.nio.channels.SelectionKey;
-import java.nio.channels.Selector;
-import java.util.Iterator;
 import java.util.NoSuchElementException;
 import java.util.Scanner;
 import java.util.regex.Matcher;
@@ -21,24 +17,10 @@ import java.util.regex.Pattern;
 public class ClientManager {
     private static final String SERVER_IP = "localhost";
     private static final int SERVER_PORT = Client.getPORT();
-    private static final int BUFFER_SIZE = 65536;
-    private final DatagramChannel channel;
     private User user;
-    private final ByteBuffer sendBuffer;
-    private final ByteBuffer receiveBuffer;
     Scanner scanner = new Scanner(System.in);
 
     public ClientManager() {
-        try {
-            channel = DatagramChannel.open();
-            channel.configureBlocking(false);
-
-            sendBuffer = ByteBuffer.allocate(BUFFER_SIZE);
-            receiveBuffer = ByteBuffer.allocate(BUFFER_SIZE);
-
-        } catch (IOException e) {
-            throw new RuntimeException(e);
-        }
     }
 
     public User startLog() {
@@ -76,8 +58,11 @@ public class ClientManager {
                 if (!command[0].equals("execute_script")) {
                     Data clientData = new CommandManager(command, user).commandToObj();
                     if (clientData != null) {
-                        send(clientData);
-                        System.out.println(receive());
+                        try {
+                            System.out.println(sendAndReceive(clientData));
+                        } catch (RuntimeException e) {
+                            System.out.println("Сервер недоступен");
+                        }
                     }
                 } else {
                     new CommandManager(command, user).commandToObj();
@@ -85,59 +70,26 @@ public class ClientManager {
             }
         } catch (NoSuchElementException exception) {
             System.out.println("\u001B[33m" + "Введена пустая строка!" + "\u001B[0m");
-        } catch (IOException | ClassNotFoundException e) {
-            throw new RuntimeException(e);
         }
         scanner.close();
     }
 
-    public void send(Data clientData) {
-        try {
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            ObjectOutputStream oos = new ObjectOutputStream(bos);
+    public String sendAndReceive(Data clientData) {
+        try (Socket socket = new Socket(SERVER_IP, SERVER_PORT);
+             ObjectOutputStream outputStream = new ObjectOutputStream(socket.getOutputStream());
+             ObjectInputStream inputStream = new ObjectInputStream(socket.getInputStream())) {
 
-            oos.writeObject(clientData);
-            oos.flush();
+            socket.setSoTimeout(100000);
 
-            ByteBuffer sendBuffer = ByteBuffer.wrap(bos.toByteArray());
-            channel.send(sendBuffer, new InetSocketAddress(SERVER_IP, SERVER_PORT));
-        } catch (IOException e) {
-//            System.out.println("Сервер недоступен");
+            outputStream.writeObject(clientData);
+            outputStream.flush();
+
+            Data response = (Data) inputStream.readObject();
+            return "Получен ответ от сервера:\n" + response.getParam()[0];
+        } catch (SocketTimeoutException e) {
+            throw new RuntimeException("Сервер недоступен", e);
+        } catch (IOException | ClassNotFoundException e) {
             throw new RuntimeException(e);
-        }
-    }
-
-    public String receive() throws IOException, ClassNotFoundException {
-        Selector selector = this.channel.provider().openSelector();
-
-        this.channel.register(selector, SelectionKey.OP_READ);
-
-        while (true) {
-            if (selector.select(100000) == 0) {
-                throw new SocketTimeoutException("Сервер недоступен");
-            }
-
-            Iterator keys = selector.selectedKeys().iterator();
-
-            while (keys.hasNext()) {
-                SelectionKey key = (SelectionKey) keys.next();
-
-                if (!key.isValid()) {
-                    continue;
-                }
-
-                if (key.isReadable()) {
-                    receiveBuffer.clear();
-                    SocketAddress serverAddress = channel.receive(receiveBuffer);
-
-                    ByteArrayInputStream byteStream = new ByteArrayInputStream(receiveBuffer.array());
-                    ObjectInputStream objStream = new ObjectInputStream(byteStream);
-
-                    Data response = (Data) objStream.readObject();
-                    keys.remove();
-                    return "Получен ответ от сервера:\n" + response.getParam()[0];
-                }
-            }
         }
     }
 
@@ -149,8 +101,7 @@ public class ClientManager {
             String password = scanner.nextLine();
             User user = new User(login, password);
             Data data = new Data("reg", new String[]{}, user);
-            send(data);
-            String serverAnswer = receive();
+            String serverAnswer = sendAndReceive(data);
             System.out.println(serverAnswer);
             Pattern pattern = Pattern.compile("уже существует");
             Matcher matcher = pattern.matcher(serverAnswer);
@@ -159,7 +110,7 @@ public class ClientManager {
             } else {
                 return user;
             }
-        } catch (IOException | ClassNotFoundException e) {
+        } catch (RuntimeException e) {
             System.out.println("Ошибка регистрации!\n");
         }
         return null;
@@ -173,8 +124,7 @@ public class ClientManager {
             String password = scanner.nextLine();
             User user = new User(login, password);
             Data data = new Data("log_in", new String[]{}, user);
-            send(data);
-            String serverAnswer = receive();
+            String serverAnswer = sendAndReceive(data);
             System.out.println(serverAnswer);
             Pattern pattern1 = Pattern.compile("Не верный пароль!");
             Pattern pattern2 = Pattern.compile("не зарегистрирован");
@@ -185,17 +135,9 @@ public class ClientManager {
             } else {
                 return user;
             }
-        } catch (IOException | ClassNotFoundException e) {
+        } catch (RuntimeException e) {
             System.out.println("Ошибка входа!\n");
         }
         return null;
-    }
-
-    public ByteBuffer getSendBuffer() {
-        return sendBuffer;
-    }
-
-    public ByteBuffer getReceiveBuffer() {
-        return receiveBuffer;
     }
 }
